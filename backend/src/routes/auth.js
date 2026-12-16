@@ -33,10 +33,20 @@ async function sessionPayload(id) {
   return { ...publicUser(row, await loadAreaIds(id)), permissions: permissionsFor(row.role) };
 }
 
-// Public department list for registration dropdown (names & ids only)
+let registerLock = Promise.resolve();
+function withRegisterLock(fn) {
+  const run = registerLock.then(fn, fn);
+  registerLock = run.catch(() => {});
+  return run;
+}
+
+// Public department list for registration dropdown (names, ids, and whether DB has no users yet)
 authRouter.get('/departments', ah(async (_req, res) => {
-  const departments = await db.all('SELECT id, name FROM departments ORDER BY name');
-  res.json({ departments });
+  const [departments, countRow] = await Promise.all([
+    db.all('SELECT id, name FROM departments ORDER BY name'),
+    db.get('SELECT COUNT(*) AS n FROM users'),
+  ]);
+  res.json({ departments, firstUserAdmin: Number(countRow?.n) === 0 });
 }));
 
 authRouter.post('/register', limiter, ah(async (req, res) => {
@@ -51,17 +61,42 @@ authRouter.post('/register', limiter, ah(async (req, res) => {
     throw new HttpError(400, 'ไม่พบแผนกที่เลือก');
   }
 
-  const exists = await db.get('SELECT id FROM users WHERE employee_id = ?', [d.employeeId]);
-  if (exists) throw new HttpError(409, 'รหัสพนักงานนี้ถูกใช้งานแล้ว');
-
+  const passwordHash = await bcrypt.hash(d.password, 10);
   const id = crypto.randomUUID();
   const t = now();
-  // Self-registered accounts start as status = 'pending' and wait for Admin approval before logging in.
-  await db.run(
-    `INSERT INTO users (id, employee_id, password_hash, full_name, phone, role, status, department_id, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, 'staff', 'pending', ?, ?, ?)`,
-    [id, d.employeeId, await bcrypt.hash(d.password, 10), d.fullName, d.phone ?? null, d.departmentId, t, t],
-  );
+
+  const isFirst = await withRegisterLock(async () => {
+    const exists = await db.get('SELECT id FROM users WHERE employee_id = ?', [d.employeeId]);
+    if (exists) throw new HttpError(409, 'รหัสพนักงานนี้ถูกใช้งานแล้ว');
+
+    const { n } = await db.get('SELECT COUNT(*) AS n FROM users');
+    const firstUser = Number(n) === 0;
+    const role = firstUser ? 'admin' : 'staff';
+    const status = firstUser ? 'active' : 'pending';
+
+    // First user in an empty database becomes an active admin; subsequent registrants wait for Admin approval.
+    try {
+      await db.run(
+        `INSERT INTO users (id, employee_id, password_hash, full_name, phone, role, status, department_id, created_at, updated_at, last_login_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [id, d.employeeId, passwordHash, d.fullName, d.phone ?? null, role, status, d.departmentId, t, t, firstUser ? t : null],
+      );
+    } catch (e) {
+      if (db.isUniqueViolation(e)) throw new HttpError(409, 'รหัสพนักงานนี้ถูกใช้งานแล้ว');
+      throw e;
+    }
+    return firstUser;
+  });
+
+  if (isFirst) {
+    setAuthCookie(res, signToken({ id }));
+    return res.status(201).json({
+      pendingApproval: false,
+      message: 'สมัครสมาชิกสำเร็จ บัญชีแรกถูกกำหนดสิทธิ์เป็นแอดมินและพร้อมใช้งานทันที',
+      user: await sessionPayload(id),
+    });
+  }
+
   res.status(201).json({
     pendingApproval: true,
     message: 'สมัครสมาชิกสำเร็จ กรุณารอแอดมินอนุมัติบัญชีก่อนเข้าสู่ระบบ',

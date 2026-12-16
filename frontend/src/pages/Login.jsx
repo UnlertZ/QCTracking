@@ -11,6 +11,7 @@ export default function Login({ mode }) {
   const nav = useNavigate();
   const [f, setF] = useState({ fullName: '', employeeId: '', departmentId: '', password: '', confirm: '' });
   const [departments, setDepartments] = useState([]);
+  const [firstAdmin, setFirstAdmin] = useState(false);
   const [done, setDone] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -19,8 +20,14 @@ export default function Login({ mode }) {
   useEffect(() => {
     setError('');
     setDone(null);
+    setFirstAdmin(false);
     if (isReg) {
-      api.get('/auth/departments').then((r) => setDepartments(r.departments || [])).catch(() => {});
+      api.get('/auth/departments')
+        .then((r) => {
+          setDepartments(r.departments || []);
+          setFirstAdmin(!!r.firstUserAdmin);
+        })
+        .catch(() => {});
     }
   }, [isReg]);
 
@@ -84,7 +91,11 @@ export default function Login({ mode }) {
           <form className="auth-card card" onSubmit={submit} style={{ padding: 28 }}>
             <h2>{isReg ? 'สมัครสมาชิก' : 'เข้าสู่ระบบ'}</h2>
             <p style={{ color: 'var(--muted)', marginTop: 0 }}>
-              {isReg ? 'หลังสมัครสมาชิกต้องรอแอดมินอนุมัติก่อนจึงจะเข้าสู่ระบบได้' : 'ยินดีต้อนรับกลับ'}
+              {isReg
+                ? (firstAdmin
+                  ? 'ยังไม่มีผู้ใช้งานในระบบ บัญชีแรกที่สมัครจะเป็นแอดมินและเข้าใช้งานได้ทันที'
+                  : 'หลังสมัครสมาชิกต้องรอแอดมินอนุมัติก่อนจึงจะเข้าสู่ระบบได้')
+                : 'ยินดีต้อนรับกลับ'}
             </p>
             {error && <div className="error-box">{error}</div>}
             {isReg && (
